@@ -162,7 +162,8 @@ function killProcesses() {
     return { ok: true, remaining: [] };
   }
   if (!IS_WIN) return { ok: true, remaining: [] };
-  try { cp.execSync('taskkill /F /T /IM Antigravity.exe', { encoding: 'utf8', windowsHide: true, stdio: 'ignore' }); } catch (_) {}
+  // Без /T, чтобы не задеть консоль/терминал, из которого мог быть запущен русификатор
+  try { cp.execSync('taskkill /F /IM Antigravity.exe', { encoding: 'utf8', windowsHide: true, stdio: 'ignore' }); } catch (_) {}
   if (isRunning()) {
     psLines("Get-Process -Name 'Antigravity' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue");
   }
@@ -258,12 +259,54 @@ function runNode(script, args, echo = true, filter = null) {
 }
 
 // ---------- ввод ----------
+let _rl = null;
+const _lineQueue = [];
+let _lineWaiter = null;
+let _stdinClosed = false;
+
+function _ensureRl() {
+  if (_rl) return _rl;
+  _rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: !!process.stdin.isTTY });
+  _rl.on('line', (line) => {
+    if (_lineWaiter) {
+      const w = _lineWaiter;
+      _lineWaiter = null;
+      w(String(line || '').trim());
+    } else {
+      _lineQueue.push(String(line || '').trim());
+    }
+  });
+  _rl.on('close', () => {
+    _stdinClosed = true;
+    if (_lineWaiter) {
+      const w = _lineWaiter;
+      _lineWaiter = null;
+      w('');
+    }
+  });
+  return _rl;
+}
+
+function closeInput() {
+  if (_rl) {
+    try { _rl.close(); } catch (_) {}
+    _rl = null;
+  }
+}
+
 function ask(q) {
   return new Promise((resolve) => {
-    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-    let done = false;
-    rl.on('close', () => { if (!done) resolve(''); });
-    rl.question(q, (a) => { done = true; rl.close(); resolve(String(a || '').trim()); });
+    _ensureRl();
+    process.stdout.write(q);
+    if (_lineQueue.length > 0) {
+      resolve(_lineQueue.shift());
+      return;
+    }
+    if (_stdinClosed) {
+      resolve('');
+      return;
+    }
+    _lineWaiter = resolve;
   });
 }
 async function pause() {
@@ -275,6 +318,6 @@ const homeDirData = () => (IS_WIN ? (process.env.APPDATA || path.join(os.homedir
 
 module.exports = {
   A, flag, argVal, say, ok, warn, bad, info, head, banner, paint, sleep, stamp, sha256f,
-  inspectAsar, findInstalls, listRunningProcesses, isRunning, killProcesses, waitUntilClosed, backupAsar, rollback, runNode, ask, pause, dataDir, homeDirData,
+  inspectAsar, findInstalls, listRunningProcesses, isRunning, killProcesses, waitUntilClosed, backupAsar, rollback, runNode, ask, closeInput, pause, dataDir, homeDirData,
   IS_WIN, MARK_V5,
 };

@@ -139,5 +139,6 @@ async function remove(inst) {
     break;
   }
   await L.pause();
+  L.closeInput();
   process.exit(allOk ? 0 : 1);
-})().catch(async (e) => { bad('Непредвиденная ошибка: ' + (e && e.stack || e)); await L.pause(); process.exit(1); });
+})().catch(async (e) => { bad('Непредвиденная ошибка: ' + (e && e.stack || e)); await L.pause(); L.closeInput(); process.exit(1); });
