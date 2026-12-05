@@ -218,7 +218,8 @@ const cleanup = () => {
 
   const inject = fs.readFileSync(INJECT, 'utf8');
   let anchorIdx = utils.indexOf('void win.loadURL(url);');
-  if (anchorIdx < 0) anchorIdx = utils.search(/\n[ \t]*(?:void )?win\.loadURL\(/);
+  if (anchorIdx < 0) anchorIdx = utils.indexOf('await win.loadURL(url);');
+  if (anchorIdx < 0) anchorIdx = utils.search(/\n[ \t]*(?:(?:void|await)[ \t]+)?win\.loadURL\(/);
   if (anchorIdx < 0) die('не нашёл точку внедрения (win.loadURL) в utils.js');
   const lineStart = utils.lastIndexOf('\n', anchorIdx) + 1;
   utils = utils.slice(0, lineStart) + inject + '\n' + utils.slice(lineStart);

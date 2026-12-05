@@ -18,7 +18,8 @@ function showInstall(inst, s) {
   say('  Antigravity ' + paint('1;37', s.version) + paint(90, '   (' + inst.src + ')'));
   info('Папка:   ' + inst.dir);
   info('Состояние: ' + s.text + '; тема NEXUS: ' + (s.theme ? 'установлена' : 'нет'));
-  if (L.isRunning()) warn('Antigravity сейчас запущена — для установки/удаления её придётся закрыть.');
+  const procs = L.listRunningProcesses();
+  if (procs.length) warn(`Antigravity сейчас запущена (процессов: ${procs.length}, PID: ${procs.map((p) => p.pid).join(', ')}) — для установки/удаления её придётся закрыть.`);
 }
 
 function verifyDicts(res) {
@@ -30,9 +31,9 @@ function verifyDicts(res) {
   return null;
 }
 
-function apply(inst) {
+async function apply(inst) {
   head('Установка русификации');
-  if (!L.waitUntilClosed()) return false;
+  if (!(await L.waitUntilClosed())) return false;
   const before = L.inspectAsar(inst.asar);
   info(`app.asar до: версия ${before.version}, ${before.files} файлов, русификация ${before.ru}, тема ${before.theme ? 'ЕСТЬ' : 'нет'}`);
   if (!fs.existsSync(inst.asar + '.unpacked')) { bad('нет папки app.asar.unpacked рядом с app.asar — установка Antigravity повреждена. Ничего не изменено.'); return false; }
@@ -63,11 +64,11 @@ function apply(inst) {
   return true;
 }
 
-function remove(inst) {
+async function remove(inst) {
   head('Удаление русификации');
   const s = L.inspectAsar(inst.asar);
   if (s.ru === 'NONE') { ok('Русификации и так нет — менять нечего.'); return true; }
-  if (!L.waitUntilClosed()) return false;
+  if (!(await L.waitUntilClosed())) return false;
   let bak;
   try { bak = L.backupAsar(inst.asar, s.version); } catch (e) { bad('не удалось сделать резервную копию: ' + e.message); return false; }
   ok('резервная копия текущего app.asar: ' + bak);
@@ -102,21 +103,41 @@ function remove(inst) {
   const states = installs.map((i) => describe(i));
   installs.forEach((i, k) => showInstall(i, states[k]));
 
-  let action = L.flag('--apply') ? '1' : L.flag('--remove') ? '2' : L.flag('--status') ? '0' : null;
+  const cliAction = L.flag('--apply') ? '1' : L.flag('--remove') ? '2' : L.flag('--kill-only') ? '3' : L.flag('--status') ? '0' : null;
   if (L.flag('--status')) { await L.pause(); process.exit(0); }
-  if (!action) {
-    say();
-    say('  Что сделать?');
-    say('    ' + paint('1;32', '1') + ' - установить / обновить русификацию');
-    say('    ' + paint('1;33', '2') + ' - убрать русификацию (вернуть английский; тема останется)');
-    say('    ' + paint('90', '0') + ' - выход');
-    action = await L.ask('\n  Ваш выбор [1]: ');
-    if (action === '') action = '1';
-  }
   let allOk = true;
-  if (action === '1') for (const i of installs) allOk = apply(i) && allOk;
-  else if (action === '2') for (const i of installs) allOk = remove(i) && allOk;
-  else { say('  Выход, ничего не изменено.'); }
+  for (;;) {
+    let action = cliAction;
+    if (!action) {
+      const running = L.listRunningProcesses();
+      say();
+      say('  Что сделать?');
+      say('    ' + paint('1;32', '1') + ' - установить / обновить русификацию');
+      say('    ' + paint('1;33', '2') + ' - убрать русификацию (вернуть английский; тема останется)');
+      say('    ' + paint('1;31', '3') + ' - завершить процессы Antigravity' + (running.length ? paint('1;33', ` (найдено: ${running.length})`) : paint(90, ' (не запущена)')));
+      say('    ' + paint('90', '0') + ' - выход');
+      action = await L.ask('\n  Ваш выбор [1]: ');
+      if (action === '') action = '1';
+    }
+    if (action === '3') {
+      head('Завершение процессов Antigravity');
+      const before = L.listRunningProcesses();
+      if (!before.length) {
+        ok('Запущенных процессов Antigravity не найдено.');
+      } else {
+        info(`Найдено процессов: ${before.length} (PID: ${before.map((p) => p.pid).join(', ')}). Завершаю...`);
+        const kr = L.killProcesses();
+        if (kr.ok) ok('Все процессы Antigravity завершены.');
+        else { bad(`Не удалось завершить процессы (остались PID: ${kr.remaining.map((p) => p.pid).join(', ')}). Попробуйте запустить от имени администратора.`); allOk = false; }
+      }
+      if (cliAction) break;
+      continue;
+    }
+    if (action === '1') { for (const i of installs) allOk = (await apply(i)) && allOk; break; }
+    if (action === '2') { for (const i of installs) allOk = (await remove(i)) && allOk; break; }
+    say('  Выход, ничего не изменено.');
+    break;
+  }
   await L.pause();
   process.exit(allOk ? 0 : 1);
 })().catch(async (e) => { bad('Непредвиденная ошибка: ' + (e && e.stack || e)); await L.pause(); process.exit(1); });

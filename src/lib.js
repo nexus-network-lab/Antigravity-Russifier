@@ -135,32 +135,89 @@ function findInstalls() {
 }
 
 // ---------- процесс ----------
-function isRunning() {
-  if (process.env.NEXUS_FAKE_RUNNING === '1') return true;
-  if (process.env.NEXUS_FAKE_RUNNING === '0' && process.env.NEXUS_AG_DIR) return false; // только для тестов на копии
-  if (!IS_WIN) return false;
+function listRunningProcesses() {
+  if (process.env.NEXUS_FAKE_RUNNING === '1') return [{ name: 'Antigravity.exe', pid: 99999, mem: '0 K' }];
+  if (process.env.NEXUS_FAKE_RUNNING === '0' && process.env.NEXUS_AG_DIR) return []; // только для тестов на копии
+  if (!IS_WIN) return [];
+  const procs = [];
   try {
-    const out = cp.execSync('tasklist /FI "IMAGENAME eq Antigravity.exe" /NH', { encoding: 'utf8', windowsHide: true });
-    return /Antigravity\.exe/i.test(out);
-  } catch (_) { return false; }
+    const out = cp.execSync('tasklist /FI "IMAGENAME eq Antigravity.exe" /FO CSV /NH', { encoding: 'utf8', windowsHide: true });
+    for (const rawLine of String(out || '').split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line.startsWith('"')) continue;
+      const m = /^"([^"]+)","(\d+)","[^"]*","[^"]*","([^"]*)"/.exec(line);
+      if (m && m[1].toLowerCase() === 'antigravity.exe') {
+        procs.push({ name: m[1], pid: Number(m[2]), mem: m[3] });
+      }
+    }
+  } catch (_) {}
+  return procs;
 }
-// Ждёт, пока пользователь сам закроет Antigravity. Ничего не закрывает принудительно.
-function waitUntilClosed(maxMin = 20) {
-  if (!isRunning()) return true;
-  say();
-  warn(paint('1;33', 'Antigravity сейчас запущена.'));
-  info('Сохраните работу и ЗАКРОЙТЕ её полностью: окно и значок в трее (правой кнопкой -> Выход).');
-  info('Я ничего не закрываю принудительно. Жду, пока вы закроете её сами (Ctrl+C - отмена)...');
+function isRunning() {
+  return listRunningProcesses().length > 0;
+}
+function killProcesses() {
+  if (process.env.NEXUS_FAKE_RUNNING === '1') {
+    process.env.NEXUS_FAKE_RUNNING = '0';
+    return { ok: true, remaining: [] };
+  }
+  if (!IS_WIN) return { ok: true, remaining: [] };
+  try { cp.execSync('taskkill /F /T /IM Antigravity.exe', { encoding: 'utf8', windowsHide: true, stdio: 'ignore' }); } catch (_) {}
+  if (isRunning()) {
+    psLines("Get-Process -Name 'Antigravity' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue");
+  }
+  sleep(1500);
+  const remaining = listRunningProcesses();
+  return { ok: remaining.length === 0, remaining };
+}
+// Ждёт, пока пользователь закроет Antigravity, либо завершает процессы по явному выбору пользователя.
+async function waitUntilClosed(maxMin = 20) {
+  let procs = listRunningProcesses();
+  if (!procs.length) return true;
+  if (flag('--kill')) {
+    warn('Обнаружены процессы Antigravity (PID: ' + procs.map((p) => p.pid).join(', ') + '). Завершаю (--kill)...');
+    const res = killProcesses();
+    if (res.ok) { ok('Процессы Antigravity завершены.'); sleep(1500); return true; }
+    bad('Не удалось завершить процессы Antigravity (остались PID: ' + res.remaining.map((p) => p.pid).join(', ') + '). Запустите от имени администратора.');
+    return false;
+  }
+  if (!process.stdin.isTTY) {
+    bad('Antigravity запущена (PID: ' + procs.map((p) => p.pid).join(', ') + '). Закройте её или передайте --kill.');
+    return false;
+  }
   const t0 = Date.now();
-  let dots = 0;
-  while (isRunning()) {
-    if (Date.now() - t0 > maxMin * 60000) { say(); bad(`Antigravity не закрыта за ${maxMin} мин. Ничего не изменено. Закройте её и запустите программу снова.`); return false; }
-    sleep(2000);
-    process.stdout.write('.'); if (++dots % 60 === 0) process.stdout.write('\n');
+  while (procs.length) {
+    if (Date.now() - t0 > maxMin * 60000) {
+      bad(`Antigravity не закрыта за ${maxMin} мин. Ничего не изменено.`);
+      return false;
+    }
+    say();
+    warn(paint('1;33', `Antigravity сейчас запущена (процессов: ${procs.length}, PID: ${procs.map((p) => p.pid).join(', ')}).`));
+    info('Сохраните работу и закройте её полностью: окно и значок в трее (правой кнопкой -> Выход).');
+    info('Или выберите действие:');
+    info('  ' + paint('1;31', 'K') + '     - принудительно завершить процессы Antigravity');
+    info('  ' + paint('1;32', 'Enter') + ' - проверить снова (если уже закрыли)');
+    info('  ' + paint('90', '0') + '     - отмена');
+    const ans = (await ask('  Ваш выбор [Enter]: ')).toLowerCase();
+    if (ans === '0' || ans === 'q' || ans === 'exit' || ans === 'отмена') {
+      say('  Установка отменена, ничего не изменено.');
+      return false;
+    }
+    if (ans === 'k' || ans === 'к' || ans === 'kill') {
+      info('Завершаю процессы Antigravity...');
+      const res = killProcesses();
+      if (res.ok) {
+        ok('Все процессы Antigravity завершены. Даю секунду на освобождение файлов...');
+        sleep(1500);
+        return true;
+      }
+      bad('Не удалось завершить все процессы (остались PID: ' + res.remaining.map((p) => p.pid).join(', ') + '). Попробуйте запустить от имени администратора или закройте вручную.');
+    }
+    procs = listRunningProcesses();
   }
   say();
   ok('Antigravity закрыта. Даю секунду на освобождение файлов...');
-  sleep(3000);
+  sleep(1500);
   return true;
 }
 
@@ -218,6 +275,6 @@ const homeDirData = () => (IS_WIN ? (process.env.APPDATA || path.join(os.homedir
 
 module.exports = {
   A, flag, argVal, say, ok, warn, bad, info, head, banner, paint, sleep, stamp, sha256f,
-  inspectAsar, findInstalls, isRunning, waitUntilClosed, backupAsar, rollback, runNode, ask, pause, dataDir, homeDirData,
+  inspectAsar, findInstalls, listRunningProcesses, isRunning, killProcesses, waitUntilClosed, backupAsar, rollback, runNode, ask, pause, dataDir, homeDirData,
   IS_WIN, MARK_V5,
 };
